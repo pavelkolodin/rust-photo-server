@@ -1,0 +1,13 @@
+{
+  "listen": 8080,
+  "memcache": "800m",
+  "locations": {
+    "/section1": {
+      "path": "/tmp/section1path/",
+      "thumbsize": 300,
+      "bigsize": 1500,
+      "thumbpage": 50,
+      "jpeg_quality": 85
+    }
+  }
+}

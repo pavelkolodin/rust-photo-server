@@ -1,0 +1,30 @@
+[package]
+name = "rust-photo-server"
+version = "0.1.0"
+edition = "2021"
+description = "Minimalist on-the-fly resizing HTTP photo gallery server with in-memory index and LRU cache"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0"
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "query"] }
+bytes = "1.6"
+fast_image_resize = "4.2"
+image = { version = ">=0.25.5, <0.25.6", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff", "pnm"] }
+kamadak-exif = "0.5"
+percent-encoding = "2.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "net", "fs", "process", "sync", "time", "signal", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[build-dependencies]
+cc = "1.0"
+pkg-config = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
