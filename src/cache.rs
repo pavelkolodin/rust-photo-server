@@ -7,6 +7,7 @@ use bytes::Bytes;
 pub enum ResizeVariant {
     Thumb = 0,
     Big = 1,
+    Full = 2,
 }
 
 /// Packs `(location_id, variant, image_index)` into a compact 64-bit integer cache key
@@ -14,9 +15,9 @@ pub enum ResizeVariant {
 #[inline]
 pub fn make_cache_key(location_id: u16, variant: ResizeVariant, image_index: usize) -> u64 {
     let idx = (image_index as u64) & ((1_u64 << 44) - 1);
-    let var_bit = (variant as u64) << 44;
+    let var_bits = ((variant as u64) & 0x0f) << 44;
     let loc_bits = (location_id as u64) << 48;
-    loc_bits | var_bit | idx
+    loc_bits | var_bits | idx
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -258,15 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn test_thumb_and_big_do_not_collide() {
+    fn test_thumb_big_and_full_do_not_collide() {
         let cache = ByteLruCache::new(1024);
         let kt = make_cache_key(0, ResizeVariant::Thumb, 42);
         let kb = make_cache_key(0, ResizeVariant::Big, 42);
+        let kf = make_cache_key(0, ResizeVariant::Full, 42);
 
         cache.insert(kt, Bytes::from_static(b"thumb42"));
         cache.insert(kb, Bytes::from_static(b"big42_payload"));
+        cache.insert(kf, Bytes::from_static(b"full42_webp_payload"));
 
         assert_eq!(cache.get(kt).unwrap().as_ref(), b"thumb42");
         assert_eq!(cache.get(kb).unwrap().as_ref(), b"big42_payload");
+        assert_eq!(cache.get(kf).unwrap().as_ref(), b"full42_webp_payload");
     }
 }

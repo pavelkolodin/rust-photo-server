@@ -138,12 +138,14 @@ impl MediaProcessor {
             return Ok(cached);
         }
 
-        let target_max_side = match variant {
-            ResizeVariant::Thumb => loc.thumbsize,
-            ResizeVariant::Big => loc.bigsize,
+        const WEBP_MAX_SIDE: u32 = 16_383;
+
+        let (target_max_side, decode_hint_max_side, format) = match variant {
+            ResizeVariant::Thumb => (loc.thumbsize, loc.thumbsize, loc.format),
+            ResizeVariant::Big => (loc.bigsize, loc.bigsize, loc.format),
+            ResizeVariant::Full => (WEBP_MAX_SIDE, 0, OutputFormat::Webp),
         };
         let quality = loc.jpeg_quality;
-        let format = loc.format;
         let file_path: PathBuf = loc.dir_path.join(&*entry.name);
         let kind = entry.kind;
 
@@ -153,7 +155,14 @@ impl MediaProcessor {
             }
             MediaKind::Jpeg | MediaKind::Heif | MediaKind::OtherImage => {
                 tokio::task::spawn_blocking(move || {
-                    process_still_image(&file_path, kind, target_max_side, quality, format)
+                    process_still_image(
+                        &file_path,
+                        kind,
+                        target_max_side,
+                        decode_hint_max_side,
+                        quality,
+                        format,
+                    )
                 })
                 .await
                 .context("image resize worker task panicked")??
@@ -299,6 +308,7 @@ fn process_still_image(
     path: &Path,
     kind: MediaKind,
     target_max_side: u32,
+    decode_hint_max_side: u32,
     quality: u8,
     format: OutputFormat,
 ) -> Result<Bytes> {
@@ -308,7 +318,7 @@ fn process_still_image(
     let final_rgb: RgbImage = match kind {
         MediaKind::Jpeg => {
             let orientation = read_exif_orientation_from_container(&file_bytes);
-            match ffi::decode_jpeg_scaled(&file_bytes, target_max_side) {
+            match ffi::decode_jpeg_scaled(&file_bytes, decode_hint_max_side) {
                 Ok(raw) => {
                     let resized =
                         simd_resize_rgb(raw.as_slice(), raw.width, raw.height, target_max_side)?;
@@ -321,7 +331,7 @@ fn process_still_image(
             }
         }
         MediaKind::Heif => {
-            let decoded = ffi::decode_heif(&file_bytes, target_max_side)
+            let decoded = ffi::decode_heif(&file_bytes, decode_hint_max_side)
                 .with_context(|| format!("failed to decode HEIF '{}'", path.display()))?;
             let fallback_orientation = if decoded.has_isobmff_transform {
                 1

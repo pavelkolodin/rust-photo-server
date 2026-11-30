@@ -75,6 +75,33 @@ impl FileEntry {
             "application/octet-stream"
         }
     }
+
+    /// Returns `true` if the file format cannot be reliably rendered as a still image
+    /// directly inside standard browsers (e.g. `.heic`/`.heif`, `.tiff`, or video files),
+    /// requiring on-the-fly full-resolution WebP conversion for the "Full" view.
+    pub fn needs_webp_for_browser_inline(&self) -> bool {
+        if self.kind == MediaKind::Video {
+            return true;
+        }
+        let ext = Path::new(&*self.name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        ext.eq_ignore_ascii_case("heic")
+            || ext.eq_ignore_ascii_case("heif")
+            || ext.eq_ignore_ascii_case("hif")
+            || ext.eq_ignore_ascii_case("tif")
+            || ext.eq_ignore_ascii_case("tiff")
+    }
+
+    pub fn webp_inline_filename(&self) -> String {
+        let stem = Path::new(&*self.name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("image");
+        format!("{stem}.webp")
+    }
 }
 
 /// Checks whether `ffmpeg` CLI is available in `PATH` for extracting the first frame of videos.

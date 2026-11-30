@@ -88,6 +88,10 @@ pub fn build_router(
                     get(handle_big_image).with_state(Arc::clone(&loc_state)),
                 )
                 .route(
+                    "/full/:id",
+                    get(handle_full).with_state(Arc::clone(&loc_state)),
+                )
+                .route(
                     "/original/:id",
                     get(handle_original).with_state(Arc::clone(&loc_state)),
                 );
@@ -97,6 +101,7 @@ pub fn build_router(
             let th_route = format!("{prefix}/th/:id");
             let big_route = format!("{prefix}/big/:id");
             let big_img_route = format!("{prefix}/big_img/:id");
+            let full_route = format!("{prefix}/full/:id");
             let orig_route = format!("{prefix}/original/:id");
 
             router = router
@@ -123,6 +128,10 @@ pub fn build_router(
                 .route(
                     &big_img_route,
                     get(handle_big_image).with_state(Arc::clone(&loc_state)),
+                )
+                .route(
+                    &full_route,
+                    get(handle_full).with_state(Arc::clone(&loc_state)),
                 )
                 .route(
                     &orig_route,
@@ -295,7 +304,59 @@ async fn serve_big_resized_blob(state: &LocationState, index: usize) -> Response
     }
 }
 
-pub fn build_content_disposition_attachment(filename: &str) -> String {
+/// Serves full-resolution image inline in browser (`GET /<section>/full/<index>`):
+/// - If original is `.heic`/`.heif`/`.tiff` or video, transcodes full resolution on the fly to WebP.
+/// - Otherwise streams the original image inline (`Content-Disposition: inline`) without saving dialog.
+async fn handle_full(
+    State(state): State<Arc<LocationState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some((index, entry)) = resolve_file_id(&state.files, &id) else {
+        return (StatusCode::NOT_FOUND, "Image index not found").into_response();
+    };
+
+    if entry.needs_webp_for_browser_inline() {
+        match state
+            .media
+            .get_resized(&state.config, index, entry, ResizeVariant::Full)
+            .await
+        {
+            Ok(blob) => {
+                let webp_name = entry.webp_inline_filename();
+                let disposition = build_content_disposition_inline(&webp_name);
+                let mut resp = (StatusCode::OK, blob).into_response();
+                let headers = resp.headers_mut();
+                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+                headers.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, max-age=600"),
+                );
+                if let Ok(cd) = HeaderValue::from_str(&disposition) {
+                    headers.insert(header::CONTENT_DISPOSITION, cd);
+                }
+                resp
+            }
+            Err(err) => {
+                warn!(
+                    location = %state.config.url_prefix,
+                    index,
+                    file = %entry.name,
+                    error = %err,
+                    "Failed to generate full-resolution WebP image on the fly"
+                );
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Failed to render full-resolution image",
+                )
+                    .into_response()
+            }
+        }
+    } else {
+        stream_disk_file(&state, index, entry, false).await
+    }
+}
+
+fn build_content_disposition(kind: &str, filename: &str) -> String {
     let ascii_fallback: String = filename
         .chars()
         .map(|c| {
@@ -309,15 +370,21 @@ pub fn build_content_disposition_attachment(filename: &str) -> String {
         })
         .collect();
     let ascii_fallback = if ascii_fallback.trim().is_empty() {
-        "download".to_string()
+        "file".to_string()
     } else {
         ascii_fallback
     };
 
     let encoded_utf8 = utf8_percent_encode(filename, RFC5987_ENCODE_SET);
-    format!(
-        "attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_utf8}"
-    )
+    format!("{kind}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_utf8}")
+}
+
+pub fn build_content_disposition_attachment(filename: &str) -> String {
+    build_content_disposition("attachment", filename)
+}
+
+pub fn build_content_disposition_inline(filename: &str) -> String {
+    build_content_disposition("inline", filename)
 }
 
 async fn handle_original(
@@ -327,7 +394,15 @@ async fn handle_original(
     let Some((index, entry)) = resolve_file_id(&state.files, &id) else {
         return (StatusCode::NOT_FOUND, "Original file index not found").into_response();
     };
+    stream_disk_file(&state, index, entry, true).await
+}
 
+async fn stream_disk_file(
+    state: &LocationState,
+    index: usize,
+    entry: &FileEntry,
+    as_attachment: bool,
+) -> Response {
     let full_path = state.config.dir_path.join(&*entry.name);
     let file = match TokioFile::open(&full_path).await {
         Ok(f) => f,
@@ -348,7 +423,11 @@ async fn handle_original(
         Err(_) => entry.size,
     };
 
-    let disposition = build_content_disposition_attachment(&entry.name);
+    let disposition = if as_attachment {
+        build_content_disposition_attachment(&entry.name)
+    } else {
+        build_content_disposition_inline(&entry.name)
+    };
     let stream = ReaderStream::with_capacity(file, 64 * 1024);
     let body = Body::from_stream(stream);
 
@@ -379,6 +458,12 @@ mod tests {
         assert_eq!(
             h,
             "attachment; filename=\"20260815_142310.heic\"; filename*=UTF-8''20260815_142310.heic"
+        );
+
+        let inl = build_content_disposition_inline("20260815_142310.webp");
+        assert_eq!(
+            inl,
+            "inline; filename=\"20260815_142310.webp\"; filename*=UTF-8''20260815_142310.webp"
         );
 
         let cyr = build_content_disposition_attachment("Отпуск 2026 (S22).jpg");
