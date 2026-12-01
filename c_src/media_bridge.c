@@ -5,10 +5,62 @@
 #include <stdio.h>
 
 #include <libheif/heif.h>
-#include <libheif/heif_properties.h>
+/* NOTE: heif_properties.h is deliberately NOT included. It exists only since libheif
+ * 1.17 (Ubuntu 22.04 ships 1.12, Debian 12 ships 1.15 and has no such header), and the
+ * single function we need from it is resolved with dlsym below. */
 #include <webp/encode.h>
 #include <webp/types.h>
 #include <turbojpeg.h>
+
+/*
+ * libheif <= 1.18 declares its types only as `struct heif_error { ... };` (no typedefs),
+ * while 1.19+ provides both. C11 allows identical typedef redefinitions, so declaring
+ * them unconditionally keeps one source file valid against every libheif from 1.12 to
+ * the current release. Without this, code written for Debian 13 fails on Ubuntu 24.04
+ * with "unknown type name 'heif_error'" / "unknown type name 'heif_context'".
+ */
+typedef struct heif_error heif_error;
+typedef struct heif_context heif_context;
+typedef struct heif_image_handle heif_image_handle;
+typedef struct heif_image heif_image;
+typedef struct heif_decoding_options heif_decoding_options;
+typedef enum heif_colorspace heif_colorspace;
+typedef enum heif_chroma heif_chroma;
+
+/*
+ * libheif is extremely version-dependent, but the *runtime* library and the *compile-time*
+ * headers can disagree (e.g. headers from Ubuntu 24.04 = 1.17 used against a mixed system,
+ * or simply a binary built on Debian 13 deployed to an older host). Optional functions are
+ * therefore resolved with dlsym and only called when the symbol really exists.
+ */
+#include <dlfcn.h>
+
+static void* rps_sym(const char* name) {
+    return dlsym(RTLD_DEFAULT, name);
+}
+
+/* Kept for optional-feature probes (e.g. libheif >= 1.24 decoding-option setters). */
+#if defined(__GNUC__)
+__attribute__((unused))
+#endif
+static int rps_has_symbol(const char* name) {
+    return rps_sym(name) != NULL;
+}
+
+/* Cap the number of decoder threads (heif_context_set_max_decoding_threads, libheif 1.13+). */
+typedef void (*rps_set_threads_fn)(struct heif_context*, int);
+
+static void rps_set_decoding_threads(struct heif_context* ctx, int max_threads) {
+#if defined(RPS_LIBHEIF_HAVE_THREAD_SETTING) && RPS_LIBHEIF_HAVE_THREAD_SETTING == 2
+    heif_context_set_max_decoding_threads(ctx, max_threads); /* pinned by the build */
+#else
+    rps_set_threads_fn fn = (rps_set_threads_fn)rps_sym("heif_context_set_max_decoding_threads");
+    if (fn != NULL) {
+        fn(ctx, max_threads);
+    }
+#endif
+}
+
 
 typedef struct RpsRawImage {
     uint8_t* data;
@@ -25,8 +77,103 @@ static void write_err(char* err_buf, size_t err_cap, const char* msg) {
     }
 }
 
+/*
+ * Single place where every libheif error is checked. The heif_error value is passed
+ * through a call boundary, which keeps it genuinely "used" for the optimizer and
+ * silences -Wunused-but-set-variable emitted by some GCC versions/build flags
+ * (the `if (err.code != heif_error_Ok)` check alone can be optimized away on builds
+ * where the failure branch is proven unreachable).
+ * Returns 1 when the operation succeeded, 0 otherwise (error text is copied to err_buf).
+ */
+
+/*
+ * Read the interleaved pixel plane. libheif 1.20 replaced heif_image_get_plane_readonly()
+ * (int stride) with heif_image_get_plane_readonly2() (size_t stride); both are resolved at
+ * run time so that a binary built against newer headers also starts on older libraries
+ * (a direct reference to the 1.20 symbol makes the dynamic loader abort with
+ * "undefined symbol: heif_image_get_plane_readonly2" before main() even runs).
+ */
+typedef const uint8_t* (*rps_get_plane2_fn)(const struct heif_image*, enum heif_channel, size_t*);
+typedef const uint8_t* (*rps_get_plane_fn)(const struct heif_image*, enum heif_channel, int*);
+
+static const uint8_t* rps_image_plane(const struct heif_image* img, enum heif_channel channel,
+                                      size_t* stride_out) {
+    *stride_out = 0;
+    rps_get_plane2_fn fn2 = (rps_get_plane2_fn)rps_sym("heif_image_get_plane_readonly2");
+    if (fn2 != NULL) {
+        size_t stride = 0;
+        const uint8_t* plane = fn2(img, channel, &stride);
+        *stride_out = stride;
+        return plane;
+    }
+    rps_get_plane_fn fn1 = (rps_get_plane_fn)rps_sym("heif_image_get_plane_readonly");
+    if (fn1 != NULL) {
+        int stride = 0;
+        const uint8_t* plane = fn1(img, channel, &stride);
+        *stride_out = stride > 0 ? (size_t)stride : 0;
+        return plane;
+    }
+    return NULL;
+}
+
+/*
+ * Does the primary item carry ISOBMFF geometric transformations (irot / imir / clap)?
+ * The API exists since libheif 1.17 (heif_item_get_transformation_properties). It is
+ * resolved at run time so that a binary built on a newer distribution still starts and
+ * works on an older libheif (where the answer is simply "unknown" -> 0, and the caller
+ * falls back to the EXIF orientation found in the embedded Exif block).
+ */
+typedef int (*rps_transform_props_fn)(const struct heif_context*, heif_item_id, uint32_t*, int);
+
+static int rps_has_isobmff_transforms(struct heif_context* ctx, heif_item_id item_id) {
+    rps_transform_props_fn fn =
+        (rps_transform_props_fn)rps_sym("heif_item_get_transformation_properties");
+    if (fn == NULL) {
+        return 0; /* library too old to know: rely on EXIF orientation */
+    }
+    return fn(ctx, item_id, NULL, 0) > 0;
+}
+
+/*
+ * The C struct `heif_decoding_options` is filled in by the *library* (heif_decoding_options_alloc),
+ * but its field offsets are baked into our binary from the *headers*. If a binary compiled on
+ * one distribution runs against a libheif of a different minor version (e.g. built on Debian 13
+ * with 1.23 headers, deployed to a host with 1.17), writing those fields would corrupt the
+ * neighbouring flags. Therefore struct writes happen only when the runtime library has the
+ * very same major.minor as the headers we compiled against. heif_get_version_number() exists
+ * since libheif 1.4, so it is always available.
+ */
+#if defined(__GNUC__)
+__attribute__((unused))
+#endif
+static int rps_runtime_matches_headers(void) {
+    return heif_get_version_number() == LIBHEIF_NUMERIC_VERSION;
+}
+
+static int rps_heif_ok(heif_error err, char* err_buf, size_t err_cap) {
+    if (err.code == heif_error_Ok) {
+        return 1;
+    }
+    write_err(err_buf, err_cap, err.message);
+    return 0;
+}
+
+/*
+ * heif_init()/heif_deinit() (needed to load decoder plugins such as libde265/dav1d on
+ * Debian/Ubuntu) appeared in libheif 1.17. On older libraries decoding works without it,
+ * and the global initialization is purely optional, so we resolve it at run time.
+ */
+typedef int (*rps_heif_init_fn)(void*);
+
 void rps_heif_init(void) {
+#if !defined(RPS_LIBHEIF_HAVE_INIT) || RPS_LIBHEIF_HAVE_INIT == 0
+    rps_heif_init_fn fn = (rps_heif_init_fn)rps_sym("heif_init");
+    if (fn != NULL) {
+        fn(NULL);
+    }
+#else
     heif_init(NULL);
+#endif
 }
 
 void rps_free_buf(uint8_t* ptr) {
@@ -78,40 +225,46 @@ int rps_decode_heif(
     if (out_exif_len) *out_exif_len = 0;
     if (out_has_isobmff_transform) *out_has_isobmff_transform = 0;
 
-    heif_context* ctx = heif_context_alloc();
+    struct heif_context* ctx = heif_context_alloc();
     if (ctx == NULL) {
         write_err(err_buf, err_cap, "heif_context_alloc failed");
         return -1;
     }
 
-    heif_context_set_max_decoding_threads(ctx, 2);
+    rps_set_decoding_threads(ctx, 2);
 
-    heif_image_handle* primary_handle = NULL;
-    heif_image_handle* thumb_handle = NULL;
-    heif_decoding_options* dec_opts = NULL;
-    heif_image* himg = NULL;
+    struct heif_image_handle* primary_handle = NULL;
+    struct heif_image_handle* thumb_handle = NULL;
+    struct heif_decoding_options* dec_opts = NULL;
+    struct heif_image* himg = NULL;
     int rc = -1;
 
-    heif_error err = heif_context_read_from_memory_without_copy(ctx, file_data, file_len, NULL);
-    if (err.code != heif_error_Ok) {
-        write_err(err_buf, err_cap, err.message);
+    if (!rps_heif_ok(
+            heif_context_read_from_memory_without_copy(ctx, file_data, file_len, NULL),
+            err_buf,
+            err_cap
+        )) {
         goto cleanup;
     }
 
-    err = heif_context_get_primary_image_handle(ctx, &primary_handle);
-    if (err.code != heif_error_Ok || primary_handle == NULL) {
-        write_err(err_buf, err_cap, err.message);
+    if (!rps_heif_ok(
+            heif_context_get_primary_image_handle(ctx, &primary_handle),
+            err_buf,
+            err_cap
+        )
+        || primary_handle == NULL) {
         goto cleanup;
     }
 
     heif_item_id primary_id = 0;
     int has_transform = 0;
-    if (heif_context_get_primary_image_ID(ctx, &primary_id).code == heif_error_Ok) {
-        int n_props = heif_item_get_transformation_properties(ctx, primary_id, NULL, 0);
-        if (n_props > 0) {
-            has_transform = 1;
-        }
+    if (rps_heif_ok(heif_context_get_primary_image_ID(ctx, &primary_id), NULL, 0)) {
+        has_transform = rps_has_isobmff_transforms(ctx, primary_id);
     }
+    /* On libheif < 1.17 (and whenever the symbol is missing) has_transform stays 0, so
+     * the embedded Exif orientation is used below; containers that carry both irot and
+     * Exif orientation could then be rotated twice - the documented price of support
+     * for those old libraries. */
     if (out_has_isobmff_transform) {
         *out_has_isobmff_transform = has_transform;
     }
@@ -127,8 +280,27 @@ int rps_decode_heif(
             if (meta_sz > 4 && meta_sz < (16u * 1024u * 1024u)) {
                 uint8_t* exif_mem = (uint8_t*)malloc(meta_sz);
                 if (exif_mem != NULL) {
-                    heif_error merr = heif_image_handle_get_metadata(primary_handle, exif_id, exif_mem);
-                    if (merr.code == heif_error_Ok) {
+#if !defined(RPS_LIBHEIF_HAVE_METADATA_WITH_SIZE) || RPS_LIBHEIF_HAVE_METADATA_WITH_SIZE == 0
+#  if LIBHEIF_HAVE_VERSION(1, 19, 0) && defined(RPS_LIBHEIF_METADATA_WITH_SIZE_HEADER) \
+      && RPS_LIBHEIF_METADATA_WITH_SIZE_HEADER == 1
+#    define RPS_HEIF_GET_METADATA(h, id, buf, sz) \
+                    heif_image_handle_get_metadata_with_size((h), (id), (buf), (sz))
+#  else
+                    /* Header offers only the classic call (libheif <= 1.23); the buffer
+                     * was allocated with exactly heif_image_handle_get_metadata_size(). */
+#    define RPS_HEIF_GET_METADATA(h, id, buf, sz) heif_image_handle_get_metadata((h), (id), (buf))
+#  endif
+#else
+#  define RPS_HEIF_GET_METADATA(h, id, buf, sz) \
+                    heif_image_handle_get_metadata_with_size((h), (id), (buf), (sz))
+#endif
+                    const int metadata_read_ok = rps_heif_ok(
+                        RPS_HEIF_GET_METADATA(primary_handle, exif_id, exif_mem, meta_sz),
+                        NULL,
+                        0
+                    );
+#undef RPS_HEIF_GET_METADATA
+                    if (metadata_read_ok) {
                         *out_exif_buf = exif_mem;
                         *out_exif_len = meta_sz;
                     } else {
@@ -139,7 +311,7 @@ int rps_decode_heif(
         }
     }
 
-    const heif_image_handle* decode_target = primary_handle;
+    const struct heif_image_handle* decode_target = primary_handle;
 
     /* Check if embedded HEIF thumbnail satisfies target_max_side with matching orientation */
     int pw = heif_image_handle_get_width(primary_handle);
@@ -148,7 +320,11 @@ int rps_decode_heif(
         heif_item_id thumb_id = 0;
         int n_thumbs = heif_image_handle_get_list_of_thumbnail_IDs(primary_handle, &thumb_id, 1);
         if (n_thumbs > 0) {
-            if (heif_image_handle_get_thumbnail(primary_handle, thumb_id, &thumb_handle).code == heif_error_Ok
+            if (rps_heif_ok(
+                    heif_image_handle_get_thumbnail(primary_handle, thumb_id, &thumb_handle),
+                    NULL,
+                    0
+                )
                 && thumb_handle != NULL) {
                 int tw = heif_image_handle_get_width(thumb_handle);
                 int th = heif_image_handle_get_height(thumb_handle);
@@ -167,30 +343,59 @@ int rps_decode_heif(
 
     dec_opts = heif_decoding_options_alloc();
     if (dec_opts != NULL) {
-        dec_opts->ignore_transformations = 0;
-        dec_opts->convert_hdr_to_8bit = 1;
+        /* The struct layout of `heif_decoding_options` changed between libheif releases
+         * (new fields inserted in the middle), therefore:
+         *   1. it is *never* created on the stack, only via heif_decoding_options_alloc(),
+         *      which is the pattern documented by libheif itself;
+         *   2. its fields are written only when the installed headers expose them and no
+         *      setter exists (libheif <= 1.23), otherwise the official setters are used
+         *      (libheif >= 1.24). If neither is available the alloc() defaults are kept.
+         * Which branch is compiled is decided by build.rs from the real header text, so
+         * no version-number guessing happens here. */
+#if defined(RPS_LIBHEIF_HAVE_DECODING_OPTIONS_SETTERS) && RPS_LIBHEIF_HAVE_DECODING_OPTIONS_SETTERS == 1
+        heif_decoding_options_set_ignore_transformations(dec_opts, 0);
+        heif_decoding_options_set_convert_hdr_to_8bit(dec_opts, 1);
+#elif defined(RPS_LIBHEIF_DECODING_OPTIONS_DIRECT_FIELDS) && RPS_LIBHEIF_DECODING_OPTIONS_DIRECT_FIELDS == 1
+        /* ignore_transformations = 0  -> ISOBMFF irot/imir/clap are applied by libheif;
+         * convert_hdr_to_8bit = 1      -> 10/12-bit HDR photos come out as 8-bit RGB.
+         * Written only when the runtime library matches the headers we compiled against,
+         * otherwise the struct offsets could belong to a different libheif layout. */
+        if (rps_runtime_matches_headers()) {
+            dec_opts->ignore_transformations = 0;
+            dec_opts->convert_hdr_to_8bit = 1;
+        }
+#else
+        (void)dec_opts; /* keep defaults provided by heif_decoding_options_alloc() */
+#endif
     }
 
-    err = heif_decode_image(
-        decode_target,
-        &himg,
-        heif_colorspace_RGB,
-        heif_chroma_interleaved_RGB,
-        dec_opts
+    int decoded_ok = rps_heif_ok(
+        heif_decode_image(
+            decode_target,
+            &himg,
+            heif_colorspace_RGB,
+            heif_chroma_interleaved_RGB,
+            dec_opts
+        ),
+        err_buf,
+        err_cap
     );
-    if (err.code != heif_error_Ok || himg == NULL) {
+    if (!decoded_ok || himg == NULL) {
         /* If thumbnail decode failed for any reason, retry primary handle */
         if (decode_target == thumb_handle) {
-            err = heif_decode_image(
-                primary_handle,
-                &himg,
-                heif_colorspace_RGB,
-                heif_chroma_interleaved_RGB,
-                dec_opts
+            decoded_ok = rps_heif_ok(
+                heif_decode_image(
+                    primary_handle,
+                    &himg,
+                    heif_colorspace_RGB,
+                    heif_chroma_interleaved_RGB,
+                    dec_opts
+                ),
+                err_buf,
+                err_cap
             );
         }
-        if (err.code != heif_error_Ok || himg == NULL) {
-            write_err(err_buf, err_cap, err.message);
+        if (!decoded_ok || himg == NULL) {
             goto cleanup;
         }
     }
@@ -202,14 +407,8 @@ int rps_decode_heif(
         goto cleanup;
     }
 
-#if LIBHEIF_HAVE_VERSION(1, 20, 0)
     size_t stride = 0;
-    const uint8_t* plane = heif_image_get_plane_readonly2(himg, heif_channel_interleaved, &stride);
-#else
-    int stride_i = 0;
-    const uint8_t* plane = heif_image_get_plane_readonly(himg, heif_channel_interleaved, &stride_i);
-    size_t stride = stride_i > 0 ? (size_t)stride_i : 0;
-#endif
+    const uint8_t* plane = rps_image_plane(himg, heif_channel_interleaved, &stride);
 
     size_t row_bytes = (size_t)w * 3u;
     if (plane == NULL || stride < row_bytes) {
