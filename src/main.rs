@@ -2,6 +2,7 @@ mod cache;
 mod config;
 mod ffi;
 mod html;
+mod lists;
 mod media;
 mod scanner;
 mod server;
@@ -15,6 +16,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::cache::ByteLruCache;
 use crate::config::{parse_cli_args, print_usage, AppConfig, CliAction};
+use crate::lists::{spawn_flusher, ListStore, FLUSH_INTERVAL};
 use crate::media::MediaProcessor;
 use crate::scanner::{detect_ffmpeg, scan_directory_once};
 use crate::server::{build_router, LocationState};
@@ -48,14 +50,30 @@ async fn main() -> Result<()> {
     let media = Arc::new(MediaProcessor::new(Arc::clone(&cache)));
 
     let mut location_states = Vec::with_capacity(cfg.locations.len());
+    // One registry of `LIST-*.txt` lists per gallery location; each one is flushed back
+    // to disk by its own background task below.
+    let mut list_stores: Vec<Arc<ListStore>> = Vec::with_capacity(cfg.locations.len());
     for loc in cfg.locations {
         let files = scan_directory_once(&loc.url_prefix, &loc.dir_path, video_enabled)?;
+        let lists = Arc::new(ListStore::load(&loc.dir_path, &loc.url_prefix));
+        list_stores.push(Arc::clone(&lists));
         location_states.push(Arc::new(LocationState {
             config: loc,
             files,
             media: Arc::clone(&media),
+            lists,
         }));
     }
+
+    // Background flushers: every 5 seconds only the lists modified during the previous
+    // interval are rewritten into their `LIST-*.txt` files.
+    for store in &list_stores {
+        spawn_flusher(Arc::clone(store), FLUSH_INTERVAL);
+    }
+    info!(
+        interval_secs = FLUSH_INTERVAL.as_secs(),
+        "List flusher started (modified LIST-*.txt files are written back every 5 s)"
+    );
 
     let app = build_router(location_states, Arc::clone(&media));
 

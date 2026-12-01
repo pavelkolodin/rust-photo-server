@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -14,7 +14,8 @@ use tracing::warn;
 
 use crate::cache::ResizeVariant;
 use crate::config::LocationConfig;
-use crate::html;
+use crate::html::{self, ListFilter};
+use crate::lists::{normalize_list_name, ListStore};
 use crate::media::MediaProcessor;
 use crate::scanner::FileEntry;
 
@@ -37,6 +38,8 @@ pub struct LocationState {
     pub config: LocationConfig,
     pub files: Vec<FileEntry>,
     pub media: Arc<MediaProcessor>,
+    /// Named lists (`LIST-*.txt`) of this gallery directory, kept in RAM.
+    pub lists: Arc<ListStore>,
 }
 
 pub struct RootState {
@@ -47,11 +50,42 @@ pub struct RootState {
 #[derive(Debug, Deserialize, Default)]
 pub struct GalleryQuery {
     pub page: Option<usize>,
+    /// Optional list filter (`?list=N`, `?list=unknown`).
+    pub list: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 pub struct BigViewQuery {
     pub raw: Option<u8>,
+    /// Optional list filter inherited from the thumbnail grid.
+    pub list: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ToggleQuery {
+    /// Name of the list to toggle membership in.
+    pub name: Option<String>,
+    /// Current list filter to preserve.
+    pub list: Option<String>,
+    /// Current gallery page to return to.
+    pub page: Option<usize>,
+    /// Position in the sequence of the big viewer to return to (if toggled from `big`).
+    pub big: Option<usize>,
+}
+
+/// Validates a raw `?list=` value coming from the URL.
+///
+/// Anything that is not a well-formed list name (or the `unknown` pseudo list) is
+/// silently ignored, which simply means "no filter applied".
+fn sanitize_filter(raw: Option<&str>) -> ListFilter {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.eq_ignore_ascii_case(crate::lists::UNKNOWN_LIST_NAME) {
+        return Some(crate::lists::UNKNOWN_LIST_NAME.to_string());
+    }
+    normalize_list_name(raw)
 }
 
 pub fn build_router(
@@ -94,6 +128,10 @@ pub fn build_router(
                 .route(
                     "/original/:id",
                     get(handle_original).with_state(Arc::clone(&loc_state)),
+                )
+                .route(
+                    "/tag/:id",
+                    get(handle_toggle_tag).with_state(Arc::clone(&loc_state)),
                 );
         } else {
             let trailing = format!("{prefix}/");
@@ -103,6 +141,7 @@ pub fn build_router(
             let big_img_route = format!("{prefix}/big_img/:id");
             let full_route = format!("{prefix}/full/:id");
             let orig_route = format!("{prefix}/original/:id");
+            let tag_route = format!("{prefix}/tag/:id");
 
             router = router
                 .route(
@@ -136,6 +175,10 @@ pub fn build_router(
                 .route(
                     &orig_route,
                     get(handle_original).with_state(Arc::clone(&loc_state)),
+                )
+                .route(
+                    &tag_route,
+                    get(handle_toggle_tag).with_state(Arc::clone(&loc_state)),
                 );
         }
     }
@@ -175,16 +218,27 @@ async fn handle_gallery(
     Query(query): Query<GalleryQuery>,
 ) -> Html<String> {
     let page = query.page.unwrap_or(1).max(1);
-    Html(html::render_gallery_page(&state.config, &state.files, page))
+    let filter = sanitize_filter(query.list.as_deref());
+    Html(html::render_gallery_page(
+        &state.config,
+        &state.lists,
+        &state.files,
+        filter.as_deref(),
+        page,
+    ))
 }
 
 async fn handle_gallery_page_path(
     State(state): State<Arc<LocationState>>,
     AxumPath(page): AxumPath<usize>,
+    Query(query): Query<GalleryQuery>,
 ) -> Html<String> {
+    let filter = sanitize_filter(query.list.as_deref());
     Html(html::render_gallery_page(
         &state.config,
+        &state.lists,
         &state.files,
+        filter.as_deref(),
         page.max(1),
     ))
 }
@@ -247,12 +301,101 @@ async fn handle_big_viewer(
         return serve_big_resized_blob(&state, index).await;
     }
 
+    let filter = sanitize_filter(query.list.as_deref());
+    // Navigation sequence: the whole gallery, or only the files of the active list.
+    let sequence = html::view_indices(&state.lists, &state.files, filter.as_deref());
+    let position = sequence
+        .iter()
+        .position(|&i| i == index)
+        .unwrap_or_else(|| {
+            // The file is not part of the filtered subset (e.g. the filter was just
+            // changed): fall back to the full gallery sequence so Prev/Next still work.
+            index
+        });
+
+    if sequence.is_empty() {
+        return Html(html::render_big_viewer_page(
+            &state.config,
+            &state.lists,
+            &state.files,
+            &[index],
+            0,
+            filter.as_deref(),
+        ))
+        .into_response();
+    }
+
     Html(html::render_big_viewer_page(
         &state.config,
+        &state.lists,
         &state.files,
-        index,
+        &sequence,
+        position,
+        filter.as_deref(),
     ))
     .into_response()
+}
+
+/// `GET /<prefix>/tag/<index>?name=<list>&list=<filter>&page=<n>&big=<pos>`
+///
+/// Toggles membership of the file in the given list and redirects the browser back to
+/// the page it came from (thumbnail grid or big viewer), preserving filter and page.
+/// The modified list is flushed to its `LIST-*.txt` file by the background task.
+async fn handle_toggle_tag(
+    State(state): State<Arc<LocationState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ToggleQuery>,
+    uri: Uri,
+) -> Response {
+    let Some((index, entry)) = resolve_file_id(&state.files, &id) else {
+        return (StatusCode::NOT_FOUND, "Image index not found").into_response();
+    };
+
+    let Some(raw_name) = query.name.as_deref() else {
+        return (StatusCode::BAD_REQUEST, "Missing 'name' query parameter").into_response();
+    };
+    let Some(name) = normalize_list_name(raw_name) else {
+        return (StatusCode::BAD_REQUEST, "Invalid list name").into_response();
+    };
+    if !state.lists.list_exists(&name) {
+        return (StatusCode::NOT_FOUND, "Unknown list").into_response();
+    }
+
+    if state.lists.toggle(&name, &entry.name).is_none() {
+        return (StatusCode::NOT_FOUND, "Unknown list").into_response();
+    }
+
+    let filter = sanitize_filter(query.list.as_deref());
+
+    // Redirect back to where the click happened.
+    let target = if query.big.is_some() {
+        let page = query.page.unwrap_or(1).max(1);
+        html::big_view_redirect_url(&state.config.url_prefix, filter.as_deref(), page, index)
+    } else {
+        // Return to the same filtered grid page. The page number is clamped by the
+        // renderer, so it stays valid even if the file just left the filtered subset.
+        let page = query.page.unwrap_or(1).max(1);
+        html::gallery_redirect_url(&state.config.url_prefix, filter.as_deref(), page)
+    };
+
+    // Preserve the fragment/anchor-free path in logs.
+    tracing::debug!(
+        location = %state.config.url_prefix,
+        file = %entry.name,
+        list = %name,
+        from = %uri,
+        to = %target,
+        "List membership toggled"
+    );
+
+    match HeaderValue::from_str(&target) {
+        Ok(loc) => (StatusCode::SEE_OTHER, [(header::LOCATION, loc)]).into_response(),
+        Err(_) => {
+            // Extremely unlikely (percent-encoded URL); fall back to the gallery root.
+            (StatusCode::SEE_OTHER, [(header::LOCATION, HeaderValue::from_static("/"))])
+                .into_response()
+        }
+    }
 }
 
 async fn handle_big_image(
