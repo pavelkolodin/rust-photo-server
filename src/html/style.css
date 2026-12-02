@@ -1,0 +1,374 @@
+/*
+ * rust-photo-server - the single stylesheet of the whole site.
+ *
+ * Minimal Material Design: white surfaces, one accent colour, soft elevation
+ * shadows instead of borders. Fully self-contained: no external fonts, icons
+ * or CDNs (the pages must work in an isolated LAN).
+ *
+ * The thumbnail size is the only dynamic value; the gallery page passes it as
+ * the `--ts` custom property on the `.grid` element.
+ */
+
+:root {
+  --md-primary: #2196f3;         /* Blue 500  */
+  --md-primary-strong: #1976d2;  /* Blue 700  */
+  --md-on-primary: #fff;
+  --md-primary-soft: #e3f2fd;    /* Blue 50   */
+  --md-primary-line: #bbdefb;    /* Blue 100  */
+  --md-danger: #d32f2f;          /* Red 700   */
+  --md-danger-soft: #ffebee;     /* Red 50    */
+  --md-danger-line: #ffcdd2;     /* Red 100   */
+  --md-text: #212121;            /* Grey 900  */
+  --md-text-2: #5f6368;          /* Grey 700  */
+  --md-text-3: #9e9e9e;          /* Grey 500  */
+  --md-line: #e0e0e0;            /* Grey 300  */
+  --md-surface: #fff;
+  --md-surface-2: #f5f5f5;       /* Grey 100  */
+  --md-radius: 4px;
+  --md-elev-1: 0 1px 1px 0 rgba(0, 0, 0, .14), 0 2px 1px -1px rgba(0, 0, 0, .12), 0 1px 3px 0 rgba(0, 0, 0, .2);
+  --md-elev-2: 0 2px 2px 0 rgba(0, 0, 0, .14), 0 3px 1px -2px rgba(0, 0, 0, .12), 0 1px 5px 0 rgba(0, 0, 0, .2);
+  --md-ripple: rgba(33, 150, 243, .08);
+}
+
+/* ---- Base ------------------------------------------------------------- */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--md-surface);
+  color: var(--md-text);
+  font: 14px/1.4 Roboto, "Noto Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: var(--md-primary-strong); text-decoration: none; }
+
+a:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+
+.ico { flex: 0 0 auto; fill: currentColor; }
+
+/* ---- App bar (every page) --------------------------------------------- */
+
+.hdr, .bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 56px;
+  padding: 8px 16px;
+  background: var(--md-surface);
+  box-shadow: var(--md-elev-2);
+}
+
+/* The gallery app bar stays pinned while the grid scrolls. */
+.page-gallery .hdr { position: sticky; top: 0; z-index: 1; }
+
+.hdr-title { font-size: 20px; font-weight: 500; letter-spacing: .15px; }
+
+.hdr-info { font-size: 12px; color: var(--md-text-2); }
+
+.bar-grp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+
+.content { padding: 16px; }
+
+.page-root .content { max-width: 960px; margin: 0 auto; }
+
+/* ---- Buttons (big viewer) --------------------------------------------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--md-radius);
+  background: transparent;
+  color: var(--md-primary-strong);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: .5px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+a.btn:hover { background: var(--md-ripple); }
+
+.btn-off { color: var(--md-text-3); cursor: default; }
+
+/* ---- Pagination ------------------------------------------------------- */
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 16px 0;
+}
+
+.pager-lbl { margin-right: 4px; font-size: 12px; color: var(--md-text-2); }
+
+.pg-btn, .pg-cur {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--md-radius);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.pg-btn { color: var(--md-primary-strong); }
+
+.pg-btn:hover { background: var(--md-ripple); }
+
+.pg-arrow { padding: 0; }
+
+.pg-cur {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  box-shadow: var(--md-elev-1);
+}
+
+.pg-dots { padding: 0 4px; color: var(--md-text-3); }
+
+/* ---- Chips: lists / tags ---------------------------------------------- */
+
+.tagbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 0;
+}
+
+.tagbar-lbl { margin-right: 2px; font-size: 12px; color: var(--md-text-2); }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--md-line);
+  border-radius: 11px;
+  background: var(--md-surface);
+  color: var(--md-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tag-cnt { margin-left: 4px; font-weight: 400; opacity: .75; }
+
+a.tag:hover {
+  border-color: var(--md-primary);
+  background: var(--md-primary-soft);
+  color: var(--md-primary-strong);
+}
+
+/* Selected: the file is in the list / the list is the current filter. */
+.tag-on, .tag-all, .tag-unk-on {
+  border-color: var(--md-primary-line);
+  background: var(--md-primary-soft);
+  color: var(--md-primary-strong);
+}
+
+a.tag-on:hover, a.tag-unk-on:hover { background: var(--md-primary-line); }
+
+/* The reserved delete list `D`. */
+.tag-d {
+  border-color: var(--md-danger-line);
+  background: var(--md-danger-soft);
+  color: var(--md-danger);
+}
+
+a.tag-d:hover { background: var(--md-danger-line); }
+
+.tag-d-off { border-color: rgba(211, 47, 47, .35); color: rgba(211, 47, 47, .8); }
+
+a.tag-d-off:hover {
+  border-color: var(--md-danger);
+  background: var(--md-danger-soft);
+  color: var(--md-danger);
+}
+
+/* ---- Thumbnail grid --------------------------------------------------- */
+
+.grid {
+  --ts: 300px; /* overridden inline by the page: the configured thumbsize */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.th {
+  display: flex;
+  flex-direction: column;
+  width: var(--ts);
+  background: var(--md-surface);
+  border-radius: var(--md-radius);
+  box-shadow: var(--md-elev-1);
+  overflow: hidden;
+  transition: box-shadow .15s;
+}
+
+.th:hover { box-shadow: var(--md-elev-2); }
+
+/* Fixed-size thumbnail slot: the grid takes its final shape before images load. */
+.th-link {
+  display: block;
+  width: var(--ts);
+  height: var(--ts);
+  background: var(--md-surface-2);
+  overflow: hidden;
+}
+
+.th-link img {
+  display: block;
+  width: var(--ts);
+  height: var(--ts);
+  object-fit:contain;
+}
+
+.th-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.th-sz { flex: 0 0 auto; color: var(--md-text-2); font-variant-numeric: tabular-nums; }
+
+.th-fn {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.th-dl {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: var(--md-text-2);
+}
+
+.th-dl:hover { background: var(--md-ripple); color: var(--md-primary-strong); }
+
+.th-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 6px 6px;
+}
+
+.empty {
+  padding: 32px 16px;
+  border-radius: var(--md-radius);
+  background: var(--md-surface-2);
+  color: var(--md-text-2);
+  text-align: center;
+}
+
+/* ---- Big viewer ------------------------------------------------------- */
+
+.subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--md-line);
+}
+
+.fn-box { min-width: 0; font-size: 13px; word-break: break-all; }
+
+.fn-meta { margin-left: 8px; font-size: 12px; color: var(--md-text-2); }
+
+.bar-filter { color: var(--md-text-2); }
+
+.tags-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.stage { display: flex; justify-content: center; padding: 16px; }
+
+.img-wrap {
+  display: inline-block;
+  line-height: 0;
+  border-radius: var(--md-radius);
+  background: var(--md-surface-2);
+  box-shadow: var(--md-elev-2);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.big-img {
+  display: block;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 170px);
+  width: auto;
+  height: auto;
+}
+
+/* ---- Root index ------------------------------------------------------- */
+
+.sections { width: 100%; border-collapse: collapse; }
+
+.sections th {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--md-line);
+  color: var(--md-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.sections td { padding: 10px 12px; border-bottom: 1px solid #eee; }
+
+.sections tbody tr:hover { background: var(--md-surface-2); }
+
+.sections a { font-weight: 500; }
+
+.stat {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: var(--md-radius);
+  background: var(--md-surface-2);
+  color: var(--md-text-2);
+  font: 12px/1.5 ui-monospace, "Roboto Mono", Menlo, Consolas, monospace;
+}
+
+/* ---- Small screens ---------------------------------------------------- */
+
+@media (max-width: 600px) {
+  .hdr, .bar, .subbar { padding: 8px 12px; }
+  .content, .stage { padding: 12px; }
+  .hdr-title { font-size: 18px; }
+  .big-img { max-height: calc(100vh - 200px); }
+}
