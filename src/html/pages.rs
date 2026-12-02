@@ -391,21 +391,9 @@ mod tests {
 
     fn sample_files() -> Vec<FileEntry> {
         vec![
-            FileEntry {
-                name: "IMG_0001.JPG".into(),
-                size: 1000,
-                kind: MediaKind::Jpeg,
-            },
-            FileEntry {
-                name: "IMG_0002.HEIC".into(),
-                size: 2000,
-                kind: MediaKind::Heif,
-            },
-            FileEntry {
-                name: "IMG_0003.JPG".into(),
-                size: 3000,
-                kind: MediaKind::Jpeg,
-            },
+            FileEntry::new("IMG_0001.JPG".into(), 1000, MediaKind::Jpeg),
+            FileEntry::new("IMG_0002.HEIC".into(), 2000, MediaKind::Heif),
+            FileEntry::new("IMG_0003.JPG".into(), 3000, MediaKind::Jpeg),
         ]
     }
 
@@ -424,11 +412,7 @@ mod tests {
     fn test_gallery_fixed_thumb_dimensions_and_english_ui() {
         let loc = sample_loc();
         let lists = empty_lists();
-        let files = vec![FileEntry {
-            name: "IMG_0001.HEIC".into(),
-            size: 4_200_000,
-            kind: MediaKind::Heif,
-        }];
+        let files = vec![FileEntry::new("IMG_0001.HEIC".into(), 4_200_000, MediaKind::Heif)];
         let html = render_gallery_page(&loc, &lists, &files, None, 1);
         assert!(html.contains("<html lang=\"en\">"));
         assert!(html.contains("width=\"300\" height=\"300\""));

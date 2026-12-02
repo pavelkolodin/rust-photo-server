@@ -562,11 +562,7 @@ mod tests {
     use crate::scanner::MediaKind;
 
     fn entry(name: &str) -> FileEntry {
-        FileEntry {
-            name: name.into(),
-            size: 10,
-            kind: MediaKind::Jpeg,
-        }
+        FileEntry::new(name.into(), 10, MediaKind::Jpeg)
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
