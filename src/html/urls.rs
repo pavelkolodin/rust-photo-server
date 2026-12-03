@@ -5,9 +5,6 @@
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
-use crate::lists::{ListStore, UNKNOWN_LIST_NAME};
-use crate::scanner::FileEntry;
-
 /// Characters that must be percent-encoded inside a URL query value.
 const QUERY_VALUE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -35,7 +32,7 @@ pub fn enc_query_value(s: &str) -> String {
     utf8_percent_encode(s, QUERY_VALUE_SET).to_string()
 }
 
-pub(super) fn format_file_size_short(bytes: u64) -> String {
+pub(crate) fn format_file_size_short(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -56,7 +53,7 @@ pub(super) fn format_file_size_short(bytes: u64) -> String {
     }
 }
 
-pub(super) fn format_file_size_detailed(bytes: u64) -> String {
+pub(crate) fn format_file_size_detailed(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -73,7 +70,7 @@ pub(super) fn format_file_size_detailed(bytes: u64) -> String {
     }
 }
 
-pub(super) fn loc_url(prefix: &str, suffix: &str) -> String {
+pub(crate) fn loc_url(prefix: &str, suffix: &str) -> String {
     if suffix.is_empty() {
         return prefix.to_string();
     }
@@ -83,9 +80,6 @@ pub(super) fn loc_url(prefix: &str, suffix: &str) -> String {
         format!("{prefix}/{suffix}")
     }
 }
-
-/// A gallery list filter as it appears in the URL (`?list=N`, `?list=unknown`, ...).
-pub type ListFilter = Option<String>;
 
 /// Builds `?list=..&page=..` (omitting `page=1` and an absent filter).
 fn filter_query(filter: Option<&str>, page: Option<usize>) -> String {
@@ -106,12 +100,12 @@ fn filter_query(filter: Option<&str>, page: Option<usize>) -> String {
 }
 
 /// URL of the thumbnail grid, optionally filtered by a list.
-pub(super) fn gallery_url(prefix: &str, filter: Option<&str>, page: usize) -> String {
+pub(crate) fn gallery_url(prefix: &str, filter: Option<&str>, page: usize) -> String {
     format!("{prefix}{}", filter_query(filter, Some(page)))
 }
 
 /// URL of the big viewer page for `index`, preserving the current filter and page.
-pub(super) fn big_view_url(
+pub(crate) fn big_view_url(
     prefix: &str,
     filter: Option<&str>,
     page: usize,
@@ -141,7 +135,7 @@ pub fn big_view_redirect_url(
 ///
 /// The current context (list filter, gallery page, big-view position) is passed along
 /// so that the browser returns to exactly the same place after the toggle.
-pub(super) fn toggle_url(
+pub(crate) fn toggle_url(
     prefix: &str,
     name: &str,
     index: usize,
@@ -214,17 +208,6 @@ pub(super) fn build_pagination_tokens(current_page: usize, total_pages: usize) -
     }
 
     tokens
-}
-
-/// Indices (into `files`) visible under the given list filter.
-///
-/// `None` means "all files", [`UNKNOWN_LIST_NAME`] means "files that belong to no list".
-pub fn view_indices(lists: &ListStore, files: &[FileEntry], filter: Option<&str>) -> Vec<usize> {
-    match filter {
-        None => (0..files.len()).collect(),
-        Some(UNKNOWN_LIST_NAME) => lists.filter_unknown(files),
-        Some(name) => lists.filter_by_list(name, files),
-    }
 }
 
 #[cfg(test)]

@@ -34,7 +34,12 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
-html { -webkit-text-size-adjust: 100%; }
+html {
+  -webkit-text-size-adjust: 100%;
+  /* Scroll anchoring is off: gallery.js keeps the scroll position itself when it
+     replaces the set of thumbnails, and the browser must not add its own shift. */
+  overflow-anchor: none;
+}
 
 body {
   margin: 0;
@@ -206,16 +211,28 @@ a.tag-d-off:hover {
 /* ---- Thumbnail grid --------------------------------------------------- */
 
 .grid {
-  --ts: 300px; /* overridden inline by the page: the configured thumbsize */
+  --ts: 300px;      /* overridden inline by the page: the configured thumbsize */
+  --meta-h: 28px;   /* file name row */
+  --tags-h: 54px;   /* room for two rows of tag chips */
+  --gap: 8px;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--gap);
 }
 
+/* While another set of thumbnails is being fetched the old one stays in place. */
+.grid.is-busy { opacity: .55; }
+
+/*
+ * A card is exactly --ts wide and --ts + --meta-h + --tags-h tall whatever it
+ * contains. That is what lets gallery.js replace the set of cards, or leave the
+ * last slot empty for a moment, without moving anything on the page.
+ */
 .th {
   display: flex;
   flex-direction: column;
   width: var(--ts);
+  height: calc(var(--ts) + var(--meta-h) + var(--tags-h));
   background: var(--md-surface);
   border-radius: var(--md-radius);
   box-shadow: var(--md-elev-1);
@@ -245,7 +262,7 @@ a.tag-d-off:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: var(--meta-h);
   padding: 0 6px;
   font-size: 12px;
 }
@@ -273,21 +290,45 @@ a.tag-d-off:hover {
 
 .th-dl:hover { background: var(--md-ripple); color: var(--md-primary-strong); }
 
+/* Fixed height: more chips than fit are clipped instead of stretching the card. */
 .th-tags {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  align-content: center;
   gap: 4px;
-  min-height: 28px;
+  height: var(--tags-h);
   padding: 0 6px 6px;
+  overflow: hidden;
 }
 
+/* A chip whose toggle request is still on its way. */
+.tag[data-busy] { opacity: .5; }
+
+/* "Nothing to show" box; lives inside the grid and takes a full row. */
 .empty {
+  flex: 1 0 100%;
   padding: 32px 16px;
   border-radius: var(--md-radius);
   background: var(--md-surface-2);
   color: var(--md-text-2);
   text-align: center;
+}
+
+/* Error line of the client scripts: fixed, so it never takes part in the layout. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 10px 16px;
+  border-radius: var(--md-radius);
+  background: var(--md-danger);
+  color: #fff;
+  font-size: 13px;
+  box-shadow: var(--md-elev-2);
+  z-index: 2;
 }
 
 /* ---- Big viewer ------------------------------------------------------- */

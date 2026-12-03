@@ -328,19 +328,29 @@ impl ListStore {
 
     /// Names of all lists that `file_name` belongs to (natural order, `D` first).
     pub fn active_lists_for(&self, file_name: &str) -> Vec<String> {
+        self.states_for(file_name)
+            .into_iter()
+            .filter(|(_, active)| *active)
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// State of every known list for `file_name` as `(name, is_member)` pairs,
+    /// in display order ([`DELETE_LIST_NAME`] first, the rest in natural order).
+    pub fn states_for(&self, file_name: &str) -> Vec<(String, bool)> {
         let mut inner = self.lock();
         self.rebuild_names(&mut inner);
         inner
             .names
             .iter()
-            .filter(|name| {
-                inner
+            .map(|name| {
+                let active = inner
                     .lists
-                    .get(*name)
+                    .get(name)
                     .map(|e| e.members.contains(file_name))
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+                (name.clone(), active)
             })
-            .cloned()
             .collect()
     }
 
@@ -671,6 +681,14 @@ mod tests {
 
         assert_eq!(store.filter_by_list("N", &files), vec![1]);
         assert_eq!(store.filter_unknown(&files), vec![0, 2]);
+        assert_eq!(
+            store.states_for("b.jpg"),
+            vec![(DELETE_LIST_NAME.to_string(), false), ("N".to_string(), true)]
+        );
+        assert_eq!(
+            store.states_for("a.jpg"),
+            vec![(DELETE_LIST_NAME.to_string(), false), ("N".to_string(), false)]
+        );
         let (counts, unknown) = store.counts_for_files(&files);
         assert_eq!(counts.get("N").copied().unwrap_or(0), 1);
         assert_eq!(counts.get("D").copied().unwrap_or(0), 0);

@@ -1,9 +1,15 @@
 //! Reusable markup fragments shared by the pages: icons, pager, tag chips and the
 //! list filter bar. Styling of every fragment lives in `style.css`.
+//!
+//! Fragments that the client scripts replace after an XHR (the pager, the list
+//! filter bar) are exposed as "inner" builders, so the server-rendered page and
+//! the JSON API always carry byte-identical markup.
 
 use std::fmt::Write;
 
-use super::urls::{build_pagination_tokens, escape_html, gallery_url, PagerToken};
+use super::urls::{
+    build_pagination_tokens, escape_html, gallery_url, toggle_url, PagerToken,
+};
 use crate::config::LocationConfig;
 use crate::lists::{ListStore, DELETE_LIST_NAME, UNKNOWN_LIST_NAME};
 use crate::scanner::FileEntry;
@@ -21,7 +27,7 @@ pub(super) const ICON_OPEN_IN_NEW: &str = "M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c
 pub(super) const ICON_DOWNLOAD: &str = "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
 
 /// Renders one inline icon. It inherits the text colour of its parent (`.ico`).
-pub(super) fn icon(path: &str) -> String {
+pub(crate) fn icon(path: &str) -> String {
     format!(
         "<svg class=\"ico\" viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" aria-hidden=\"true\"><path d=\"{path}\"/></svg>"
     )
@@ -31,21 +37,24 @@ pub(super) fn icon(path: &str) -> String {
 // Pagination
 // ---------------------------------------------------------------------------
 
-/// Renders the router-style pagination bar used at the top and at the bottom of the grid.
-pub(super) fn render_pager_html(
+/// Contents of the router-style pagination bar (without the `<nav>` wrapper).
+///
+/// Every button carries `data-page`, which is what `gallery.js` uses to request
+/// the new set of thumbnails instead of following the link.
+pub(crate) fn render_pager_inner(
     prefix: &str,
     filter: Option<&str>,
     current_page: usize,
     total_pages: usize,
 ) -> String {
     let mut html = String::with_capacity(512);
-    html.push_str("<nav class=\"pager\">");
     html.push_str("<span class=\"pager-lbl\">Page:</span>");
 
     if current_page > 1 {
         let _ = write!(
             html,
-            "<a class=\"pg-btn pg-arrow\" href=\"{}\" title=\"Previous page\">{}</a>",
+            "<a class=\"pg-btn pg-arrow\" data-page=\"{}\" href=\"{}\" title=\"Previous page\">{}</a>",
+            current_page - 1,
             escape_html(&gallery_url(prefix, filter, current_page - 1)),
             icon(ICON_CHEVRON_LEFT)
         );
@@ -62,7 +71,7 @@ pub(super) fn render_pager_html(
             PagerToken::Page(p) => {
                 let _ = write!(
                     html,
-                    "<a class=\"pg-btn\" href=\"{}\">{p}</a>",
+                    "<a class=\"pg-btn\" data-page=\"{p}\" href=\"{}\">{p}</a>",
                     escape_html(&gallery_url(prefix, filter, p))
                 );
             }
@@ -72,14 +81,27 @@ pub(super) fn render_pager_html(
     if current_page < total_pages {
         let _ = write!(
             html,
-            "<a class=\"pg-btn pg-arrow\" href=\"{}\" title=\"Next page\">{}</a>",
+            "<a class=\"pg-btn pg-arrow\" data-page=\"{}\" href=\"{}\" title=\"Next page\">{}</a>",
+            current_page + 1,
             escape_html(&gallery_url(prefix, filter, current_page + 1)),
             icon(ICON_CHEVRON_RIGHT)
         );
     }
 
-    html.push_str("</nav>");
     html
+}
+
+/// The pagination bar used at the top and at the bottom of the grid.
+pub(crate) fn render_pager_html(
+    prefix: &str,
+    filter: Option<&str>,
+    current_page: usize,
+    total_pages: usize,
+) -> String {
+    format!(
+        "<nav class=\"pager\">{}</nav>",
+        render_pager_inner(prefix, filter, current_page, total_pages)
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -102,20 +124,23 @@ fn tag_class(name: &str, active: bool) -> &'static str {
     }
 }
 
-/// Renders one clickable tag chip.
-pub(super) fn render_tag_link(href: &str, name: &str, active: bool, hint: &str) -> String {
+/// Renders one clickable tag chip. `data-name` tells the client scripts which
+/// list the chip toggles; without JavaScript the link itself still works.
+pub(crate) fn render_tag_link(href: &str, name: &str, active: bool, hint: &str) -> String {
     format!(
-        "<a class=\"{}\" href=\"{}\" title=\"{}\">{}</a>",
+        "<a class=\"{}\" data-name=\"{}\" href=\"{}\" title=\"{}\">{}</a>",
         tag_class(name, active),
+        escape_html(name),
         escape_html(href),
         escape_html(hint),
         escape_html(name)
     )
 }
 
-/// Renders the tag strip of the thumbnail grid: links to every known list plus the
-/// special `unknown` pseudo list (files that belong to no list at all).
-pub(super) fn render_list_filter_bar(
+/// Contents of the list filter bar (without the wrapping `<div>`): links to every
+/// known list plus the special `unknown` pseudo list (files that belong to no
+/// list at all). `data-filter` is what `gallery.js` uses to switch the view.
+pub(crate) fn render_tagbar_inner(
     loc: &LocationConfig,
     lists: &ListStore,
     files: &[FileEntry],
@@ -125,8 +150,8 @@ pub(super) fn render_list_filter_bar(
     let (counts, unknown_count) = lists.counts_for_files(files);
     let prefix = &loc.url_prefix;
 
-    let mut html = String::with_capacity(256 + names.len() * 80);
-    html.push_str("<div class=\"tagbar\"><span class=\"tagbar-lbl\">Lists:</span>");
+    let mut html = String::with_capacity(256 + names.len() * 100);
+    html.push_str("<span class=\"tagbar-lbl\">Lists:</span>");
 
     // "All files" pseudo filter
     if current.is_none() {
@@ -134,7 +159,7 @@ pub(super) fn render_list_filter_bar(
     } else {
         let _ = write!(
             html,
-            "<a class=\"tag tag-off\" href=\"{}\" title=\"Show all files\">All</a>",
+            "<a class=\"tag tag-off\" data-filter=\"\" href=\"{}\" title=\"Show all files\">All</a>",
             escape_html(&gallery_url(prefix, None, 1))
         );
     }
@@ -147,7 +172,8 @@ pub(super) fn render_list_filter_bar(
         let cls = tag_class(name, active);
         let _ = write!(
             html,
-            "<a class=\"{cls}\" href=\"{}\" title=\"{}\">{}<span class=\"tag-cnt\">{count}</span></a>",
+            "<a class=\"{cls}\" data-filter=\"{}\" href=\"{}\" title=\"{}\">{}<span class=\"tag-cnt\">{count}</span></a>",
+            escape_html(name),
             escape_html(&href),
             escape_html(&hint),
             escape_html(name)
@@ -160,7 +186,7 @@ pub(super) fn render_list_filter_bar(
     let unknown_hint = format!("Show only files that belong to no list ({unknown_count})");
     let _ = write!(
         html,
-        "<a class=\"{}\" href=\"{}\" title=\"{}\">unknown<span class=\"tag-cnt\">{unknown_count}</span></a>",
+        "<a class=\"{}\" data-filter=\"{UNKNOWN_LIST_NAME}\" href=\"{}\" title=\"{}\">unknown<span class=\"tag-cnt\">{unknown_count}</span></a>",
         if active_unknown {
             "tag tag-unk-on"
         } else {
@@ -170,6 +196,120 @@ pub(super) fn render_list_filter_bar(
         escape_html(&unknown_hint)
     );
 
-    html.push_str("</div>");
     html
+}
+
+/// The list filter bar of the thumbnail grid.
+pub(crate) fn render_list_filter_bar(
+    loc: &LocationConfig,
+    lists: &ListStore,
+    files: &[FileEntry],
+    current: Option<&str>,
+) -> String {
+    format!(
+        "<div class=\"tagbar\">{}</div>",
+        render_tagbar_inner(loc, lists, files, current)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Big viewer: navigation buttons and tag strip
+// ---------------------------------------------------------------------------
+
+/// `Gallery` button of the big viewer: back to the grid page the file belongs to.
+pub(crate) fn render_viewer_back_link(href: &str, page: usize) -> String {
+    format!(
+        "<a id=\"lnk-back\" class=\"btn\" href=\"{}\" title=\"Back to gallery page {page}\">{}Gallery (p. {page})</a>",
+        escape_html(href),
+        icon(ICON_BACK)
+    )
+}
+
+/// `Prev` button of the big viewer; a disabled placeholder when there is none.
+pub(crate) fn render_viewer_prev_link(href: Option<&str>) -> String {
+    match href {
+        Some(url) => format!(
+            "<a id=\"lnk-prev\" class=\"btn\" href=\"{}\" title=\"Previous photo\">{}Prev</a>",
+            escape_html(url),
+            icon(ICON_CHEVRON_LEFT)
+        ),
+        None => format!(
+            "<span id=\"lnk-prev\" class=\"btn btn-off\" title=\"First photo\">{}Prev</span>",
+            icon(ICON_CHEVRON_LEFT)
+        ),
+    }
+}
+
+/// `Next` button of the big viewer; a disabled placeholder when there is none.
+pub(crate) fn render_viewer_next_link(href: Option<&str>) -> String {
+    match href {
+        Some(url) => format!(
+            "<a id=\"lnk-next\" class=\"btn\" href=\"{}\" title=\"Next photo\">Next{}</a>",
+            escape_html(url),
+            icon(ICON_CHEVRON_RIGHT)
+        ),
+        None => format!(
+            "<span id=\"lnk-next\" class=\"btn btn-off\" title=\"Last photo\">Next{}</span>",
+            icon(ICON_CHEVRON_RIGHT)
+        ),
+    }
+}
+
+/// Tag strip of the big viewer: **all** known lists are rendered, selected chips
+/// for the lists the file belongs to (click removes the file from that list),
+/// outlined chips otherwise (click adds it).
+pub(crate) fn render_viewer_tags(
+    prefix: &str,
+    index: usize,
+    position: usize,
+    page: usize,
+    filter: Option<&str>,
+    states: &[(String, bool)],
+) -> String {
+    let mut html = String::with_capacity(128);
+    for (name, active) in states {
+        let href = toggle_url(prefix, name, index, filter, page, Some(position));
+        let hint = if *active {
+            format!("Remove this file from list '{name}'")
+        } else {
+            format!("Add this file to list '{name}'")
+        };
+        html.push_str(&render_tag_link(&href, name, *active, &hint));
+    }
+    html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pager_buttons_carry_data_page() {
+        let inner = render_pager_inner("/s1", Some("N"), 3, 9);
+        assert!(inner.contains("<span class=\"pg-cur\">3</span>"));
+        assert!(inner.contains(
+            "<a class=\"pg-btn\" data-page=\"2\" href=\"/s1?list=N&amp;page=2\">2</a>"
+        ));
+        assert!(inner.contains("data-page=\"4\" href=\"/s1?list=N&amp;page=4\""));
+        // Previous/Next arrows are ordinary buttons with data-page as well.
+        assert!(inner.contains("pg-btn pg-arrow\" data-page=\"2\""));
+        assert!(inner.contains("pg-btn pg-arrow\" data-page=\"4\""));
+        assert!(!inner.contains("data-page=\"3\""));
+
+        let nav = render_pager_html("/s1", None, 1, 1);
+        assert_eq!(nav, "<nav class=\"pager\"><span class=\"pager-lbl\">Page:</span><span class=\"pg-cur\">1</span></nav>");
+    }
+
+    #[test]
+    fn test_tag_link_escapes_name_and_carries_data_name() {
+        let chip = render_tag_link("/s1/tag/4?name=a%20b", "a b", true, "Remove from list 'a b'");
+        assert_eq!(
+            chip,
+            "<a class=\"tag tag-on\" data-name=\"a b\" href=\"/s1/tag/4?name=a%20b\" title=\"Remove from list &#39;a b&#39;\">a b</a>"
+        );
+        let evil = render_tag_link("/s1/tag/4?name=x", "<b>", false, "h\"i");
+        assert!(evil.contains("data-name=\"&lt;b&gt;\""));
+        assert!(evil.contains("title=\"h&quot;i\""));
+        assert!(evil.ends_with(">&lt;b&gt;</a>"));
+    }
 }

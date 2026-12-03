@@ -1,6 +1,8 @@
+mod api;
 mod cache;
 mod config;
 mod ffi;
+mod gallery;
 mod html;
 mod lists;
 mod media;
