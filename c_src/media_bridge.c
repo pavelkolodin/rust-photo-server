@@ -1,3 +1,6 @@
+#define _GNU_SOURCE
+#include <dlfcn.h>
+
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
