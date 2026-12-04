@@ -87,7 +87,7 @@
     var v = data.viewer;
     // The clicked chip is about to be replaced (and the buttons may be too).
     RPS.blurIfInside(tagsBox);
-    RPS.blurIfInside(document.querySelector('.bar'));
+    RPS.blurIfInside(document.querySelector('.viewer-panel'));
     if (v) {
       index = v.index;
       position = v.position;

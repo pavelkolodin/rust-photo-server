@@ -55,9 +55,9 @@ a:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
 
 .ico { flex: 0 0 auto; fill: currentColor; }
 
-/* ---- App bar (every page) --------------------------------------------- */
+/* ---- App bar (gallery / root pages) ----------------------------------- */
 
-.hdr, .bar {
+.hdr {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -75,8 +75,6 @@ a:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
 .hdr-title { font-size: 20px; font-weight: 500; letter-spacing: .15px; }
 
 .hdr-info { font-size: 12px; color: var(--md-text-2); }
-
-.bar-grp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 
 .content { padding: 16px; }
 
@@ -331,50 +329,206 @@ a.tag-d-off:hover {
   z-index: 2;
 }
 
-/* ---- Big viewer ------------------------------------------------------- */
+/* ---- Big viewer: left control panel + photo stage --------------------- */
+/*
+ * Layout for wide screens (GET /<prefix>/big/<index>):
+ *
+ *   +------------------+----------------------------------+
+ *   | viewer-panel 20% | stage 80% (photo, no padding)    |
+ *   +------------------+----------------------------------+
+ *
+ * The two former top horizontal bars (.bar + .subbar) are merged into the
+ * single vertical .viewer-panel. Its width is fixed at 20% of the viewport
+ * (flex: 0 0 20%, width/max-width: 20%, min-width: 0, box-sizing: border-box
+ * from the global rule), so nothing inside it — a long file name, a long
+ * list name, a wide image — can stretch or shrink the column.
+ *
+ * Every control inside the panel has a fixed width (100% of the panel
+ * content box) and a fixed height / fixed flex slot, therefore the
+ * position of every element is the same for every photo:
+ *   buttons   — 32px each (from .btn), full width;
+ *   .fn-box   — exactly 5 text lines (7em at line-height 1.4), overflow
+ *               hidden, word-break: break-all + overflow-wrap: anywhere,
+ *               so a file name wraps letter-by-letter and is clipped
+ *               after 5 lines instead of pushing the controls below it;
+ *   .fn-meta  — exactly 3 text lines, same wrapping/clipping rules;
+ *   .tags-box — flex: 1 1 auto with min-height: 0 and its own vertical
+ *               scrollbar, so any number of tag chips fills only the
+ *               remaining height and never moves the controls above it.
+ *
+ * The photo stage takes the remaining 80% width and the full viewport
+ * height with zero padding/margin. .img-wrap fills the stage and centres
+ * the image; .big-img is constrained by max-width/max-height: 100% of the
+ * wrap, so its longest side always touches the stage edge — no white
+ * fields, margins, padding, borders, radius or shadows around that side.
+ * The shorter side is centred; the leftover space is the page background.
+ */
 
-.subbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--md-line);
+.page-viewer {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
-.fn-box { min-width: 0; font-size: 13px; word-break: break-all; }
+.viewer-layout {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+}
 
-.fn-meta { margin-left: 8px; font-size: 12px; color: var(--md-text-2); }
+.viewer-panel {
+  flex: 0 0 20%;
+  width: 20%;
+  max-width: 20%;
+  min-width: 0;
+  height: 100vh;
+  height: 100dvh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--md-surface);
+  border-right: 1px solid var(--md-line);
+  overflow: hidden;
+}
+
+/* Full-width buttons: fixed height (from .btn) and fixed width, so the
+   Gallery/Prev/Next/Full/Download rows never change size or position
+   when a button becomes disabled or its label grows (e.g. page number). */
+.viewer-panel .btn {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  justify-content: flex-start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viewer-panel .btn .ico { flex: 0 0 auto; }
+
+/* File name: fixed-width field, exactly 5 lines tall. A name that does
+   not fit is wrapped letter-by-letter (break-all / anywhere) and clipped
+   after the 5th line; the full name stays available in the title attr. */
+.fn-box {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 1.4;
+  height: 7em; /* 5 lines * 1.4 */
+  max-height: 7em;
+  overflow: hidden;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.fn-box strong {
+  font-weight: 700;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+/* Status line: fixed-width field, exactly 3 lines tall, same rules. */
+.fn-meta {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: 1.4;
+  height: 4.2em; /* 3 lines * 1.4 */
+  max-height: 4.2em;
+  overflow: hidden;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  color: var(--md-text-2);
+}
 
 .bar-filter { color: var(--md-text-2); }
 
+/* Tag chips: take whatever height is left in the panel and scroll inside
+   it, so their count never moves the controls above them. A chip with a
+   long list name is clipped to the panel width instead of stretching it. */
 .tags-box {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-content: flex-start;
+  align-items: flex-start;
   gap: 6px;
-  max-width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
-.stage { display: flex; justify-content: center; padding: 16px; }
+.tags-box .tag {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  margin: 0;
+  padding: 0;
+  background: var(--md-surface);
+}
 
 .img-wrap {
-  display: inline-block;
-  line-height: 0;
-  border-radius: var(--md-radius);
-  background: var(--md-surface-2);
-  box-shadow: var(--md-elev-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow: hidden;
+  line-height: 0;
   cursor: zoom-in;
 }
 
 .big-img {
   display: block;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 170px);
+  max-width: 100%;
+  max-height: 100%;
   width: auto;
   height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 /* ---- Root index ------------------------------------------------------- */
@@ -406,10 +560,31 @@ a.tag-d-off:hover {
 }
 
 /* ---- Small screens ---------------------------------------------------- */
+/* Below 800px the 20% column would be too narrow for the controls, so the
+   panel becomes a top block (full width, capped height, own scrollbar)
+   and the stage takes the rest of the viewport height. The fixed slots
+   inside the panel (buttons, 5-line file name, 3-line status) are kept. */
+
+@media (max-width: 800px) {
+  .page-viewer { height: auto; min-height: 100vh; min-height: 100dvh; overflow: auto; }
+  .viewer-layout { flex-direction: column; height: auto; min-height: 100vh; min-height: 100dvh; }
+  .viewer-panel {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: 45vh;
+    max-height: 45dvh;
+    overflow-y: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--md-line);
+  }
+  .stage { flex: 1 1 auto; height: auto; min-height: 55vh; min-height: 55dvh; }
+}
 
 @media (max-width: 600px) {
-  .hdr, .bar, .subbar { padding: 8px 12px; }
-  .content, .stage { padding: 12px; }
+  .hdr { padding: 8px 12px; }
+  .content { padding: 12px; }
   .hdr-title { font-size: 18px; }
-  .big-img { max-height: calc(100vh - 200px); }
+  .viewer-panel { padding: 8px 12px; }
 }

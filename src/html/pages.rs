@@ -265,7 +265,7 @@ pub struct BigViewerModel {
     /// Gallery page the `Gallery` button returns to.
     pub page: usize,
     pub name: String,
-    /// Status line under the app bar (already escaped markup).
+    /// Status line in the left control panel (already escaped markup).
     pub meta_html: String,
     pub title: String,
     /// URL of this very page (`/big/<index>?list=…&page=…`).
@@ -358,12 +358,24 @@ pub fn build_big_viewer_model(
 }
 
 /// Renders the Big Image HTML viewer page (`/<prefix>/big/<index>`):
-/// - App bar left: `Gallery` button; center: `Prev` / `Next`; right: `Full` (opens the
-///   full-size image in a new tab) and `Download`.
-/// - Toolbar under the app bar: filename, position/count, original file size on the left;
-///   the tag strip on the right. The tag strip shows **all** known lists: selected chips for
-///   the lists the file belongs to (click removes the file from that list), outlined chips
-///   otherwise (click adds it).
+/// - The two former top horizontal bars (app bar + toolbar) are merged into a
+///   single vertical control panel on the left, fixed at 20% of the viewport
+///   width (`flex: 0 0 20%` in `style.css`). Top to bottom it holds, all at
+///   full panel width and in fixed slots: `Gallery`, `Prev`, `Next`, `Full`
+///   (opens the full-size image in a new tab), `Download`, the filename
+///   (a fixed-width field exactly 5 text lines tall, wrapped letter-by-letter
+///   with `word-break: break-all` and clipped after 5 lines), the status line
+///   (position/count, original file size; exactly 3 lines tall) and the tag
+///   strip, which takes the remaining panel height and scrolls inside the
+///   panel. Nothing in the panel can change its width or move another
+///   control, whatever the filename or list names are.
+/// - The tag strip shows **all** known lists: selected chips for the lists
+///   the file belongs to (click removes the file from that list), outlined
+///   chips otherwise (click adds it).
+/// - The photo stage takes the remaining 80% of the width and the full
+///   viewport height with zero padding/margin; the image is constrained by
+///   `max-width/max-height: 100%` of the stage, so its longest side always
+///   touches the stage edge (no white fields, frames or shadows around it).
 /// - Clicking the big image itself opens the same `Full` URL in a new tab.
 /// - Keyboard: `←` / `→` flip through the sequence, `Esc` returns to the gallery.
 ///
@@ -404,28 +416,23 @@ pub fn render_big_viewer_page(
     let mut body = String::with_capacity(4096);
     let _ = write!(
         body,
-        "<header class=\"bar\">\
-<div class=\"bar-grp\">\
-{}\
-</div>\
-<div class=\"bar-grp\">\
+        "<div class=\"viewer-layout\">\
+<aside class=\"viewer-panel\">\
 {}\
 {}\
-</div>\
-<div class=\"bar-grp\">\
+{}\
 <a id=\"lnk-full\" class=\"btn\" href=\"{esc_full}\" target=\"_blank\" rel=\"noopener\" title=\"Open full-resolution image in new tab\">{}Full</a>\
 <a id=\"lnk-dl\" class=\"btn\" href=\"{}\" download title=\"Download original file\">{}Download</a>\
-</div>\
-</header>\
-<div class=\"subbar\">\
-<div class=\"fn-box\"><strong>{esc_name}</strong><span class=\"fn-meta\">{}</span></div>\
+<div class=\"fn-box\" title=\"{esc_name}\"><strong>{esc_name}</strong></div>\
+<div class=\"fn-meta\">{}</div>\
 <div class=\"tags-box\" id=\"tags\">{tags_html}</div>\
-</div>\
+</aside>\
 <main class=\"stage\">\
 <a class=\"img-wrap\" href=\"{esc_full}\" target=\"_blank\" rel=\"noopener\" title=\"Open full-resolution image in new tab\">\
 <img class=\"big-img\" src=\"{esc_img}\" alt=\"{esc_name}\">\
 </a>\
 </main>\
+</div>\
 {TOAST_HTML}{}{}",
         m.back_html,
         m.prev_html,
@@ -628,6 +635,53 @@ mod tests {
         assert!(html
             .contains("class=\"tag tag-off\" data-name=\"empty\" href=\"/section1/tag/1?name=empty&amp;big=1\""));
         assert!(!html.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)));
+    }
+
+    #[test]
+    fn test_big_viewer_left_panel_layout() {
+        let loc = sample_loc();
+        let lists = lists_with("g9", &[("N", "IMG_0002.HEIC\n")]);
+        let files = sample_files();
+        let sequence: Vec<usize> = (0..files.len()).collect();
+        let html = render_big_viewer_page(&loc, &lists, &files, &sequence, 1, None);
+
+        // The two former top bars are gone; everything lives in one left
+        // panel next to the photo stage.
+        assert!(!html.contains("<header class=\"bar\">"));
+        assert!(!html.contains("class=\"subbar\""));
+        assert!(!html.contains("class=\"bar-grp\""));
+        assert!(html.contains("<div class=\"viewer-layout\">"));
+        assert!(html.contains("<aside class=\"viewer-panel\">"));
+        assert!(html.contains("<main class=\"stage\">"));
+        // Panel order: buttons, then filename, status line and tag strip.
+        let panel = html.find("<aside class=\"viewer-panel\">").unwrap();
+        let back = html.find("id=\"lnk-back\"").unwrap();
+        let prev = html.find("id=\"lnk-prev\"").unwrap();
+        let next = html.find("id=\"lnk-next\"").unwrap();
+        let full = html.find("id=\"lnk-full\"").unwrap();
+        let dl = html.find("id=\"lnk-dl\"").unwrap();
+        let fname = html.find("class=\"fn-box\"").unwrap();
+        let meta = html.find("class=\"fn-meta\"").unwrap();
+        let tags = html.find("id=\"tags\"").unwrap();
+        let stage = html.find("<main class=\"stage\">").unwrap();
+        assert!(panel < back && back < prev && prev < next && next < full);
+        assert!(full < dl && dl < fname && fname < meta && meta < tags);
+        assert!(tags < stage);
+        // The filename field carries the full name for the tooltip when it
+        // is clipped after 5 lines, and viewer.js still finds its elements.
+        assert!(html.contains("<div class=\"fn-box\" title=\"IMG_0002.HEIC\"><strong>IMG_0002.HEIC</strong></div>"));
+        assert!(html.contains("<div class=\"fn-meta\">"));
+        assert!(html.contains("<div class=\"tags-box\" id=\"tags\">"));
+        // The stylesheet fixes the panel at 20% and the filename at 5 lines.
+        assert!(html.contains(".viewer-panel"));
+        assert!(html.contains("flex: 0 0 20%"));
+        assert!(html.contains("height: 7em; /* 5 lines * 1.4 */"));
+        assert!(html.contains("word-break: break-all"));
+        assert!(html.contains("overflow-wrap: anywhere"));
+        // The photo fills the stage: no padding/margin/frame around it.
+        assert!(html.contains(".big-img"));
+        assert!(html.contains("max-width: 100%"));
+        assert!(html.contains("max-height: 100%"));
     }
 
     #[test]
